@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -10,7 +8,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pdftranslator"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pdftranslator} -d ${POSTGRES_DB:-pdftranslator}"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -20,18 +18,6 @@ services:
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
-
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ':9001'
-    environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - minio_data:/data
 
   clamav:
     image: clamav/clamav:stable
@@ -97,6 +83,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
-  minio_data:
   clamav_data:
   app_uploads:
