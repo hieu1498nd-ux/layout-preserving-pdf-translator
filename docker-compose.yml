@@ -12,76 +12,69 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-
   redis:
     image: redis:7-alpine
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
-
-  clamav:
-    image: clamav/clamav:stable
-    volumes:
-      - clamav_data:/var/lib/clamav
     healthcheck:
-      test: ["CMD", "clamdscan", "--stream", "/bin/sh"]
-      interval: 30s
-      timeout: 10s
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
       retries: 10
-
   api:
-    build:
-      context: ./backend
+    build: ./backend
     env_file: .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://pdftranslator:pdftranslator@postgres:5432/pdftranslator}
-      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
-      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pdftranslator}:${POSTGRES_PASSWORD:-pdftranslator}@postgres:5432/${POSTGRES_DB:-pdftranslator}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      UPLOAD_DIR: /data/uploads
+    volumes:
+      - app_uploads:/data/uploads
+    ports:
+      - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
-    ports:
-      - "8000:8000"
-    volumes:
-      - app_uploads:/data/uploads
-
+        condition: service_healthy
   worker:
-    build:
-      context: ./backend
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=4
+    build: ./backend
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
     env_file: .env
-    depends_on:
-      - redis
-      - postgres
-      - api
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pdftranslator}:${POSTGRES_PASSWORD:-pdftranslator}@postgres:5432/${POSTGRES_DB:-pdftranslator}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      UPLOAD_DIR: /data/uploads
     volumes:
       - app_uploads:/data/uploads
-
-  flower:
-    build:
-      context: ./backend
-    command: celery -A app.worker.celery_app flower --port=5555
-    env_file: .env
     depends_on:
-      - redis
-      - worker
-    ports:
-      - "5555:5555"
-
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
   frontend:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000
-    depends_on:
-      - api
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
-
+    depends_on:
+      - api
+  flower:
+    build: ./backend
+    command: celery -A app.worker.celery_app flower --port=5555
+    env_file: .env
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+    ports:
+      - "5555:5555"
+    depends_on:
+      - redis
+      - worker
+    profiles: ["monitoring"]
 volumes:
   postgres_data:
   redis_data:
-  clamav_data:
   app_uploads:

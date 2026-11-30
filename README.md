@@ -1,42 +1,20 @@
 # Layout-Preserving PDF Translator
 
-Production-oriented monorepo for translating PDF documents while preserving layout, tables, images, and document structure.
+A local-development MVP for PDF uploads, background translation jobs, progress tracking, and output downloads. It translates native text blocks and attempts to retain page dimensions and non-text content. It is not production-ready: OCR, robust table reconstruction, authentication, antivirus scanning, authorization, and measured visual similarity are not implemented. Always review engineering translations.
 
-## Quick start
-
-Requirements: Docker Engine + Docker Compose v2.
+## Run (Docker Desktop, Apple Silicon or Intel)
 
 ```bash
-cp .env.example .env
-# Edit OPENAI_API_KEY, DATABASE_URL, and storage settings if needed
+git pull origin main
+cp -n .env.example .env
+# Add OPENAI_API_KEY=... to .env; never commit or share the key
 docker compose up --build
 ```
 
-Open:
+Open http://localhost:3000 (web), http://localhost:8000/docs (API), and http://localhost:8000/health. Press Ctrl-C to stop. Optional Celery monitor: `docker compose --profile monitoring up --build` at http://localhost:5555.
 
-- Frontend: http://localhost:3000
-- API: http://localhost:8000
-- API docs: http://localhost:8000/docs
-- Flower: http://localhost:5555
+The default stack uses PostgreSQL and Redis images with ARM64 support and intentionally excludes MinIO and ClamAV. Local files use a Docker volume. Use managed object storage and malware scanning before production.
 
-## Local development
+Extracted document text is sent to OpenAI when configured. Ensure document policy permits this. OpenAI API billing is separate from ChatGPT subscriptions.
 
-```bash
-docker compose up --build postgres redis minio
-cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -e '.[dev]'
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-
-cd ../frontend
-npm install
-npm run dev
-```
-
-## Documentation
-
-- `docs/ARCHITECTURE.md`
-- `docs/DATABASE.md`
-- `docs/API.md`
-- `docs/DEPLOYMENT.md`
+Scanned/image text OCR, advanced layout reconstruction, reliable fonts and table preservation, auth, malware scanning, rate limiting, and tenant isolation are not implemented. Layout similarity is not measured. Do not expose this development stack publicly or rely on output without review.
