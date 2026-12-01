@@ -1,20 +1,19 @@
 # Layout-Preserving PDF Translator
 
-A local-development MVP for PDF uploads, background translation jobs, progress tracking, and output downloads. It translates native text blocks and attempts to retain page dimensions and non-text content. It is not production-ready: OCR, robust table reconstruction, authentication, antivirus scanning, authorization, and measured visual similarity are not implemented. Always review engineering translations.
+Local development MVP that extracts native PDF text, translates locally with Argos Translate, queues work through Celery, and provides job status/download endpoints. It does not use a paid AI API or require an OpenAI key. On the first translation of a language pair, the worker downloads the open-source language model package; subsequent translations use the cached local model. Internet is needed for that first model download. Translation quality and supported pairs vary; review all technical output.
 
 ## Run (Docker Desktop, Apple Silicon or Intel)
 
 ```bash
 git pull origin main
 cp -n .env.example .env
-# Add OPENAI_API_KEY=... to .env; never commit or share the key
 docker compose up --build
 ```
 
-Open http://localhost:3000 (web), http://localhost:8000/docs (API), and http://localhost:8000/health. Press Ctrl-C to stop. Optional Celery monitor: `docker compose --profile monitoring up --build` at http://localhost:5555.
+Open http://localhost:3000, API docs http://localhost:8000/docs. `cp -n` preserves an existing `.env`; the old `OPENAI_API_KEY` entry is ignored by the local engine. The default source language is English (`SOURCE_LANGUAGE=en`); change it in `.env` if the PDF source is different. Choose a target language in the UI. Model availability depends on an Argos model for the exact source/target pair. On first use, allow time and disk space for the model download.
 
-The default stack uses PostgreSQL and Redis images with ARM64 support and intentionally excludes MinIO and ClamAV. Local files use a Docker volume. Use managed object storage and malware scanning before production.
+## Limitations
 
-Extracted document text is sent to OpenAI when configured. Ensure document policy permits this. OpenAI API billing is separate from ChatGPT subscriptions.
+This MVP processes native text only; OCR for scanned/image text, reliable complex tables, authentication, malware scanning, measured layout similarity, and production controls are not implemented. Replacing text can affect layout, font rendering and overlapping artwork. Do not rely on the result for safety-critical work without expert review. It is not production-ready.
 
-Scanned/image text OCR, advanced layout reconstruction, reliable fonts and table preservation, auth, malware scanning, rate limiting, and tenant isolation are not implemented. Layout similarity is not measured. Do not expose this development stack publicly or rely on output without review.
+Extracted text stays on your machine during translation, but the first-use language model is downloaded from Argos package infrastructure. Keep the service private and configure retention before production.

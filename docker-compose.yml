@@ -40,7 +40,7 @@ services:
         condition: service_healthy
   worker:
     build: ./backend
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pdftranslator}:${POSTGRES_PASSWORD:-pdftranslator}@postgres:5432/${POSTGRES_DB:-pdftranslator}
@@ -48,6 +48,7 @@ services:
       UPLOAD_DIR: /data/uploads
     volumes:
       - app_uploads:/data/uploads
+      - argos_data:/home/appuser/.local/share/argos-translate
     depends_on:
       postgres:
         condition: service_healthy
@@ -78,3 +79,4 @@ volumes:
   postgres_data:
   redis_data:
   app_uploads:
+  argos_data:
