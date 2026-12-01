@@ -43,6 +43,7 @@ services:
     command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
     env_file: .env
     environment:
+      HOME: /home/appuser
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pdftranslator}:${POSTGRES_PASSWORD:-pdftranslator}@postgres:5432/${POSTGRES_DB:-pdftranslator}
       CELERY_BROKER_URL: redis://redis:6379/0
       UPLOAD_DIR: /data/uploads
