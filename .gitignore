@@ -1,5 +1,6 @@
 __pycache__/
 *.py[cod]
+*.egg-info/
 .venv/
 venv/
 .pytest_cache/
@@ -10,5 +11,9 @@ venv/
 node_modules/
 .next/
 uploads/
+data/
+.local_data/
+.local_config/
+.local_cache/
 *.pdf
 .DS_Store

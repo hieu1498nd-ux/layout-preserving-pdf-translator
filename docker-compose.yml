@@ -24,8 +24,11 @@ services:
       retries: 10
   api:
     build: ./backend
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
+      USE_CELERY: "1"
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pdftranslator}:${POSTGRES_PASSWORD:-pdftranslator}@postgres:5432/${POSTGRES_DB:-pdftranslator}
       CELERY_BROKER_URL: redis://redis:6379/0
       UPLOAD_DIR: /data/uploads
@@ -41,9 +44,12 @@ services:
   worker:
     build: ./backend
     command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       HOME: /home/appuser
+      USE_CELERY: "1"
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pdftranslator}:${POSTGRES_PASSWORD:-pdftranslator}@postgres:5432/${POSTGRES_DB:-pdftranslator}
       CELERY_BROKER_URL: redis://redis:6379/0
       UPLOAD_DIR: /data/uploads
@@ -57,9 +63,8 @@ services:
         condition: service_healthy
   frontend:
     build:
-      context: ./frontend
-      args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      context: .
+      dockerfile: frontend/Dockerfile
     ports:
       - "3000:3000"
     depends_on:
@@ -67,7 +72,9 @@ services:
   flower:
     build: ./backend
     command: celery -A app.worker.celery_app flower --port=5555
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       CELERY_BROKER_URL: redis://redis:6379/0
     ports:

@@ -1,19 +1,50 @@
 # Layout-Preserving PDF Translator
 
-Local development MVP that extracts native PDF text, translates locally with Argos Translate, queues work through Celery, and provides job status/download endpoints. It does not use a paid AI API or require an OpenAI key. On the first translation of a language pair, the worker downloads the open-source language model package; subsequent translations use the cached local model. Internet is needed for that first model download. Translation quality and supported pairs vary; review all technical output.
+Cross-platform local application (**macOS Apple Silicon/Intel & Windows 10/11**) that translates complex PDFs—including multi-column layouts, tables, vector charts, colored banners, and text inside raster images—while preserving layout, fonts, and graphics. Powered 100% locally by PyMuPDF, Argos Translate, and RapidOCR (no paid AI API key required).
 
-## Run (Docker Desktop, Apple Silicon or Intel)
+## One-Click Installers (Works on Any Fresh Windows or Mac Machine)
+
+No Python, Git, or Docker pre-installation is required.
+
+- **Windows 10 / 11**: Download and double-click [`installers/Install-PDF-Translator-Windows.bat`](installers/Install-PDF-Translator-Windows.bat) (creates a Desktop shortcut **Layout PDF Translator** and launches the app).
+- **macOS (Apple Silicon & Intel)**: Download [`installers/Install-PDF-Translator-macOS.command`](installers/Install-PDF-Translator-macOS.command), make it executable if needed (`chmod +x Install-PDF-Translator-macOS.command`), and double-click (or right-click → **Open** on first run). It creates **Layout PDF Translator.app** on your Desktop and launches the app.
+
+## Run From Cloned Repository
+
+### Windows
+Double-click `start_windows.bat` or run:
+```powershell
+backend\.venv\Scripts\python.exe run_local.py
+```
+
+### macOS (Apple Silicon & Intel)
+```bash
+chmod +x start_mac.command
+./start_mac.command
+```
+
+Open **http://127.0.0.1:8000** in your browser (API docs at **http://127.0.0.1:8000/docs**).
+
+## Run with Docker Compose (Optional)
 
 ```bash
-git pull origin main
 cp -n .env.example .env
 docker compose up --build
 ```
+Open **http://localhost:3000** (or **http://localhost:8000**).
 
-Open http://localhost:3000, API docs http://localhost:8000/docs. `cp -n` preserves an existing `.env`; the old `OPENAI_API_KEY` entry is ignored by the local engine. The default source language is English (`SOURCE_LANGUAGE=en`); change it in `.env` if the PDF source is different. Choose a target language in the UI. Model availability depends on an Argos model for the exact source/target pair. On first use, allow time and disk space for the model download.
+## Key Capabilities
 
-## Limitations
+- **Cross-platform standalone mode**: Uses local SQLite (`data/translator.db`, or OS app data directory if app folder is read-only) and background worker threads on Windows and macOS with zero external services.
+- **Unicode & Vietnamese/CJK support**: Renders via MuPDF `insert_htmlbox` (Nimbus/Noto/Droid fonts) with automatic bounding-box fitting—no broken Base14 Helvetica glyphs.
+- **Complex layout & chart preservation**: Line-level layout splitting, rotated axis label preservation (`90°`/`180°`/`270°`), color & bold/italic preservation, transparent per-line redaction (`fill=None`) so shaded panels, images, and vector chart bars stay untouched.
+- **Local Image & Scanned Chart OCR**: Optional `RapidOCR` pass detects and translates text inside embedded raster charts/images with local background color matching.
+- **Automatic Pivot Translation & Anti-Truncation**: Supports `auto` source detection, 2-hop pivot chains via English when a direct Argos pair does not exist, and numbered-caption/list-prefix protection.
 
-This MVP processes native text only; OCR for scanned/image text, reliable complex tables, authentication, malware scanning, measured layout similarity, and production controls are not implemented. Replacing text can affect layout, font rendering and overlapping artwork. Do not rely on the result for safety-critical work without expert review. It is not production-ready.
+## Running Tests
 
-Extracted text stays on your machine during translation, but the first-use language model is downloaded from Argos package infrastructure. Keep the service private and configure retention before production.
+```bash
+cd backend
+.venv/Scripts/python -m pytest -v   # Windows
+.venv/bin/python -m pytest -v       # macOS
+```

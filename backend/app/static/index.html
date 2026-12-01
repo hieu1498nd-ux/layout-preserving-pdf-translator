@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Layout-Preserving PDF Translator</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --panel-2: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 45%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .badges {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .pill {
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.ok { color: #34d399; border-color: rgba(16,185,129,0.4); }
+    .grid {
+      display: grid;
+      grid-template-columns: 420px 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    }
+    .card h2 {
+      margin: 0 0 14px;
+      font-size: 1.08rem;
+    }
+    .dropzone {
+      border: 2px dashed #475569;
+      border-radius: 10px;
+      padding: 28px 16px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      background: rgba(30, 41, 59, 0.45);
+      margin-bottom: 16px;
+    }
+    .dropzone.dragover, .dropzone:hover {
+      border-color: var(--accent);
+      background: rgba(59, 130, 246, 0.12);
+    }
+    .dropzone .file-name {
+      margin-top: 8px;
+      font-weight: 600;
+      color: #93c5fd;
+      word-break: break-all;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+      font-weight: 500;
+    }
+    select, button {
+      font-family: inherit;
+      font-size: 0.95rem;
+    }
+    select {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      margin-bottom: 14px;
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      background: rgba(30, 41, 59, 0.55);
+      border-radius: 8px;
+      border: 1px solid rgba(51, 65, 85, 0.8);
+      margin-bottom: 16px;
+      cursor: pointer;
+      font-size: 0.88rem;
+    }
+    .checkbox-row input {
+      margin-top: 3px;
+      accent-color: var(--accent);
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    .btn-primary {
+      width: 100%;
+      background: var(--accent);
+      color: #fff;
+      padding: 12px 16px;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 0.82rem;
+      border-radius: 7px;
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-sm:hover { border-color: #64748b; }
+    .btn-success { background: #059669; color: #fff; border: none; }
+    .btn-success:hover { background: #047857; }
+    .btn-danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+    .status-msg {
+      margin-top: 12px;
+      font-size: 0.86rem;
+      color: #fca5a5;
+      min-height: 20px;
+    }
+    .job-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .job-item {
+      background: rgba(30, 41, 59, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .job-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .job-title {
+      font-weight: 600;
+      font-size: 0.96rem;
+      word-break: break-word;
+    }
+    .job-meta {
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-top: 4px;
+    }
+    .status-tag {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .tag-queued { background: rgba(148,163,184,0.2); color: #cbd5e1; }
+    .tag-processing { background: rgba(59,130,246,0.2); color: #93c5fd; }
+    .tag-completed { background: rgba(16,185,129,0.2); color: #6ee7b7; }
+    .tag-failed { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .progress-bar {
+      height: 7px;
+      background: #0f172a;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 10px 0 8px;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #3b82f6, #10b981);
+      transition: width 0.25s ease;
+    }
+    .metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .warn-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      font-size: 0.8rem;
+    }
+    .err-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fecaca;
+      font-size: 0.8rem;
+      word-break: break-word;
+    }
+    .preview-panel {
+      margin-top: 22px;
+      display: none;
+    }
+    .preview-panel.active { display: block; }
+    .preview-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-top: 12px;
+    }
+    @media (max-width: 900px) {
+      .preview-grid { grid-template-columns: 1fr; }
+    }
+    .preview-pane h3 {
+      margin: 0 0 8px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .preview-pane iframe {
+      width: 100%;
+      height: 600px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+    }
+    .empty {
+      color: var(--muted);
+      font-size: 0.9rem;
+      text-align: center;
+      padding: 28px 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>Layout-Preserving PDF Translator</h1>
+        <p id="subtitle">Dịch PDF đa cột, bảng biểu, biểu đồ &amp; ảnh giữ nguyên bố cục — chạy local 100% trên Mac &amp; Windows</p>
+      </div>
+      <div class="badges">
+        <span class="pill ok" id="health-pill">Checking backend...</span>
+        <span class="pill" id="models-pill">Models: 0</span>
+        <button class="btn-sm" id="lang-toggle" type="button">EN / VI</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2 id="upload-title">Tải lên tài liệu PDF</h2>
+        <form id="upload-form">
+          <div class="dropzone" id="dropzone">
+            <div id="drop-hint">Kéo thả file <strong>.pdf</strong> vào đây hoặc bấm để chọn file</div>
+            <div class="file-name" id="file-name"></div>
+            <input type="file" id="file-input" accept=".pdf,application/pdf" hidden />
+          </div>
+
+          <div class="row-2">
+            <div>
+              <label for="source-lang" id="lbl-src">Ngôn ngữ nguồn</label>
+              <select id="source-lang">
+                <option value="auto">Tự động nhận diện (Auto)</option>
+              </select>
+            </div>
+            <div>
+              <label for="target-lang" id="lbl-tgt">Ngôn ngữ đích</label>
+              <select id="target-lang"></select>
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="ocr-images" checked />
+            <span id="lbl-ocr">Dịch cả chữ bên trong ảnh / biểu đồ raster (OCR local, không cần API ngoài)</span>
+          </label>
+
+          <button type="submit" class="btn btn-primary" id="submit-btn">Bắt đầu dịch PDF</button>
+          <div class="status-msg" id="form-error"></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 id="jobs-title">Danh sách tác vụ dịch</h2>
+        <div class="job-list" id="job-list">
+          <div class="empty">Chưa có tài liệu nào được tải lên.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card preview-panel" id="preview-panel">
+      <div class="job-top">
+        <h2 style="margin:0" id="preview-title">So sánh trực quan: Bản gốc vs Bản dịch</h2>
+        <button class="btn-sm" type="button" id="close-preview">Đóng xem trước</button>
+      </div>
+      <div class="preview-grid">
+        <div class="preview-pane">
+          <h3 id="orig-label">PDF Gốc</h3>
+          <iframe id="frame-orig" title="Original PDF"></iframe>
+        </div>
+        <div class="preview-pane">
+          <h3 id="trans-label">PDF Đã Dịch</h3>
+          <iframe id="frame-trans" title="Translated PDF"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = (window.APP_CONFIG && window.APP_CONFIG.apiBase) ? window.APP_CONFIG.apiBase.replace(/\/$/, "") : "";
+    let uiLang = "vi";
+    let selectedFile = null;
+    let pollTimer = null;
+
+    const I18N = {
+      vi: {
+        subtitle: "Dịch PDF đa cột, bảng biểu, biểu đồ & ảnh giữ nguyên bố cục — chạy local 100% trên Mac & Windows",
+        uploadTitle: "Tải lên tài liệu PDF",
+        dropHint: "Kéo thả file <strong>.pdf</strong> vào đây hoặc bấm để chọn file",
+        lblSrc: "Ngôn ngữ nguồn",
+        lblTgt: "Ngôn ngữ đích",
+        lblOcr: "Dịch cả chữ bên trong ảnh / biểu đồ raster (OCR local, không cần API ngoài)",
+        submit: "Bắt đầu dịch PDF",
+        submitting: "Đang tải lên...",
+        jobsTitle: "Danh sách tác vụ dịch",
+        empty: "Chưa có tài liệu nào được tải lên.",
+        previewTitle: "So sánh trực quan: Bản gốc vs Bản dịch",
+        closePreview: "Đóng xem trước",
+        origLabel: "PDF Gốc",
+        transLabel: "PDF Đã Dịch",
+        download: "Tải xuống PDF",
+        preview: "Xem đối chiếu",
+        del: "Xóa",
+        pickPdf: "Vui lòng chọn một file .pdf hợp lệ.",
+      },
+      en: {
+        subtitle: "Translate multi-column PDFs, tables, charts & embedded images with layout preservation — 100% local on Mac & Windows",
+        uploadTitle: "Upload PDF Document",
+        dropHint: "Drop a <strong>.pdf</strong> file here or click to browse",
+        lblSrc: "Source Language",
+        lblTgt: "Target Language",
+        lblOcr: "Translate text inside raster images / charts (local OCR, no external API)",
+        submit: "Translate PDF",
+        submitting: "Uploading...",
+        jobsTitle: "Translation Jobs",
+        empty: "No PDF documents uploaded yet.",
+        previewTitle: "Visual Comparison: Original vs Translated",
+        closePreview: "Close Preview",
+        origLabel: "Original PDF",
+        transLabel: "Translated PDF",
+        download: "Download PDF",
+        preview: "Compare Side-by-Side",
+        del: "Delete",
+        pickPdf: "Please select a valid .pdf file.",
+      }
+    };
+
+    function applyUiLanguage() {
+      const t = I18N[uiLang];
+      document.getElementById("subtitle").textContent = t.subtitle;
+      document.getElementById("upload-title").textContent = t.uploadTitle;
+      document.getElementById("drop-hint").innerHTML = t.dropHint;
+      document.getElementById("lbl-src").textContent = t.lblSrc;
+      document.getElementById("lbl-tgt").textContent = t.lblTgt;
+      document.getElementById("lbl-ocr").textContent = t.lblOcr;
+      document.getElementById("submit-btn").textContent = t.submit;
+      document.getElementById("jobs-title").textContent = t.jobsTitle;
+      document.getElementById("preview-title").textContent = t.previewTitle;
+      document.getElementById("close-preview").textContent = t.closePreview;
+      document.getElementById("orig-label").textContent = t.origLabel;
+      document.getElementById("trans-label").textContent = t.transLabel;
+    }
+
+    document.getElementById("lang-toggle").addEventListener("click", () => {
+      uiLang = uiLang === "vi" ? "en" : "vi";
+      applyUiLanguage();
+      refreshJobs();
+    });
+
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("file-input");
+    const fileNameEl = document.getElementById("file-name");
+    const formError = document.getElementById("form-error");
+
+    function setSelectedFile(file) {
+      if (!file) return;
+      if (!file.name.toLowerCase().endsWith(".pdf")) {
+        formError.textContent = I18N[uiLang].pickPdf;
+        return;
+      }
+      formError.textContent = "";
+      selectedFile = file;
+      const mb = (file.size / (1024 * 1024)).toFixed(2);
+      fileNameEl.textContent = `${file.name} (${mb} MB)`;
+    }
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => setSelectedFile(e.target.files[0]));
+    dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (e.dataTransfer.files.length) setSelectedFile(e.dataTransfer.files[0]);
+    });
+
+    async function loadSystemInfo() {
+      try {
+        const [hRes, lRes] = await Promise.all([
+          fetch(`${API_BASE}/health`),
+          fetch(`${API_BASE}/api/languages`)
+        ]);
+        if (hRes.ok) {
+          const h = await hRes.json();
+          const pill = document.getElementById("health-pill");
+          pill.textContent = `Backend OK (${h.mode})`;
+          pill.classList.add("ok");
+        }
+        if (lRes.ok) {
+          const data = await lRes.json();
+          document.getElementById("models-pill").textContent = `Local Models: ${data.installed_pairs.length}`;
+          const srcSel = document.getElementById("source-lang");
+          const tgtSel = document.getElementById("target-lang");
+          data.languages.forEach((lang) => {
+            const o1 = document.createElement("option");
+            o1.value = lang.code;
+            o1.textContent = `${lang.name} (${lang.code})`;
+            srcSel.appendChild(o1);
+
+            const o2 = document.createElement("option");
+            o2.value = lang.code;
+            o2.textContent = `${lang.name} (${lang.code})`;
+            if (lang.code === "vi") o2.selected = true;
+            tgtSel.appendChild(o2);
+          });
+        }
+      } catch (err) {
+        const pill = document.getElementById("health-pill");
+        pill.textContent = "Backend Offline";
+        pill.classList.remove("ok");
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function refreshJobs() {
+      try {
+        const res = await fetch(`${API_BASE}/api/jobs`);
+        if (!res.ok) return;
+        const jobs = await res.json();
+        const container = document.getElementById("job-list");
+        const t = I18N[uiLang];
+
+        if (!jobs.length) {
+          container.innerHTML = `<div class="empty">${t.empty}</div>`;
+          return;
+        }
+
+        let hasActive = false;
+        container.innerHTML = jobs.map((job) => {
+          if (job.status === "queued" || job.status === "processing") hasActive = true;
+          const tagClass = `tag-${job.status}`;
+          const layoutText = job.layout_score != null ? `${job.layout_score}%` : "—";
+          const ocrText = job.ocr_blocks ? ` • OCR: ${job.ocr_blocks}` : "";
+          const warnHtml = job.warnings ? `<div class="warn-box">${escapeHtml(job.warnings)}</div>` : "";
+          const errHtml = job.error ? `<div class="err-box">${escapeHtml(job.error)}</div>` : "";
+          const actionsHtml = job.status === "completed"
+            ? `<a class="btn btn-sm btn-success" href="${API_BASE}/api/jobs/${job.id}/download">${t.download}</a>
+               <button class="btn-sm" type="button" onclick="openPreview('${job.id}')">${t.preview}</button>`
+            : "";
+
+          return `
+            <div class="job-item">
+              <div class="job-top">
+                <div>
+                  <div class="job-title">${escapeHtml(job.filename)}</div>
+                  <div class="job-meta">${escapeHtml(job.source_language)} → ${escapeHtml(job.target_language)} • ${job.pages} pages</div>
+                </div>
+                <span class="status-tag ${tagClass}">${escapeHtml(job.status)} (${job.progress}%)</span>
+              </div>
+              <div class="progress-bar"><div class="progress-fill" style="width:${job.progress}%"></div></div>
+              <div class="metrics">
+                <span>Pages: ${job.translated_pages}/${job.pages}</span>
+                <span>Coverage: ${Number(job.coverage || 0).toFixed(1)}%</span>
+                <span>Layout Score: ${layoutText}</span>
+                <span>Missing: ${job.missing_blocks}${ocrText}</span>
+              </div>
+              <div class="actions">
+                ${actionsHtml}
+                <button class="btn-sm btn-danger" type="button" onclick="deleteJob('${job.id}')">${t.del}</button>
+              </div>
+              ${warnHtml}
+              ${errHtml}
+            </div>
+          `;
+        }).join("");
+
+        if (hasActive && !pollTimer) {
+          pollTimer = setInterval(refreshJobs, 1500);
+        } else if (!hasActive && pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      } catch (_e) { /* ignore transient poll errors */ }
+    }
+
+    window.openPreview = function(jobId) {
+      const panel = document.getElementById("preview-panel");
+      document.getElementById("frame-orig").src = `${API_BASE}/api/jobs/${jobId}/source`;
+      document.getElementById("frame-trans").src = `${API_BASE}/api/jobs/${jobId}/download?inline=1`;
+      panel.classList.add("active");
+      panel.scrollIntoView({ behavior: "smooth" });
+    };
+
+    window.deleteJob = async function(jobId) {
+      await fetch(`${API_BASE}/api/jobs/${jobId}`, { method: "DELETE" });
+      refreshJobs();
+    };
+
+    document.getElementById("close-preview").addEventListener("click", () => {
+      document.getElementById("preview-panel").classList.remove("active");
+      document.getElementById("frame-orig").src = "";
+      document.getElementById("frame-trans").src = "";
+    });
+
+    document.getElementById("upload-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!selectedFile) {
+        formError.textContent = I18N[uiLang].pickPdf;
+        return;
+      }
+      formError.textContent = "";
+      const btn = document.getElementById("submit-btn");
+      btn.disabled = true;
+      btn.textContent = I18N[uiLang].submitting;
+
+      try {
+        const fd = new FormData();
+        fd.append("file", selectedFile);
+        fd.append("source_language", document.getElementById("source-lang").value);
+        fd.append("target_language", document.getElementById("target-lang").value);
+        fd.append("ocr_images", document.getElementById("ocr-images").checked ? "true" : "false");
+
+        const res = await fetch(`${API_BASE}/api/jobs`, { method: "POST", body: fd });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        selectedFile = null;
+        fileInput.value = "";
+        fileNameEl.textContent = "";
+        await refreshJobs();
+        if (!pollTimer) pollTimer = setInterval(refreshJobs, 1500);
+      } catch (err) {
+        formError.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = I18N[uiLang].submit;
+      }
+    });
+
+    applyUiLanguage();
+    loadSystemInfo();
+    refreshJobs();
+  </script>
+</body>
+</html>
