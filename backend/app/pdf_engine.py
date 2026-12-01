@@ -1,10 +1,11 @@
-"""Layout-preserving PDF translation engine for complex documents, charts, tables, and images."""
+"""Layout-preserving PDF translation engine with unified Unicode fonts, baseline lock, and OCR."""
 
 from __future__ import annotations
 
 import html
 import io
 import math
+import re
 import statistics
 import threading
 from collections.abc import Callable
@@ -24,10 +25,55 @@ from .translator import (
 _OCR_LOCK = threading.Lock()
 _OCR_ENGINE = None
 
+_FONT_LOCK = threading.Lock()
+_FONT_ARCHIVE: pymupdf.Archive | None = None
+
+_SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+
+_UNIFIED_FONT_CSS = """
+@font-face { font-family: 'DocSans'; src: url(NotoSans-Regular.ttf); font-weight: normal; font-style: normal; }
+@font-face { font-family: 'DocSans'; src: url(NotoSans-Bold.ttf); font-weight: bold; font-style: normal; }
+@font-face { font-family: 'DocSans'; src: url(NotoSans-Italic.ttf); font-weight: normal; font-style: italic; }
+@font-face { font-family: 'DocSans'; src: url(NotoSans-BoldItalic.ttf); font-weight: bold; font-style: italic; }
+@font-face { font-family: 'DocMono'; src: url(Cascadia-Regular.ttf); font-weight: normal; font-style: normal; }
+@font-face { font-family: 'DocMono'; src: url(Cascadia-Bold.ttf); font-weight: bold; font-style: normal; }
+@font-face { font-family: 'DocMono'; src: url(Cascadia-Italic.ttf); font-weight: normal; font-style: italic; }
+@font-face { font-family: 'DocMono'; src: url(Cascadia-BoldItalic.ttf); font-weight: bold; font-style: italic; }
+* { font-family: 'DocSans', sans-serif; }
+"""
+
+
+def _get_font_archive() -> pymupdf.Archive:
+    """Build a reusable in-memory font archive so all Unicode/Vietnamese text renders in one font family."""
+    global _FONT_ARCHIVE
+    if _FONT_ARCHIVE is not None:
+        return _FONT_ARCHIVE
+    with _FONT_LOCK:
+        if _FONT_ARCHIVE is None:
+            import pymupdf_fonts  # noqa: F401
+
+            archive = pymupdf.Archive()
+            font_map = [
+                ("notos", "NotoSans-Regular.ttf"),
+                ("notosbo", "NotoSans-Bold.ttf"),
+                ("notosit", "NotoSans-Italic.ttf"),
+                ("notosbi", "NotoSans-BoldItalic.ttf"),
+                ("cascadia", "Cascadia-Regular.ttf"),
+                ("cascadiab", "Cascadia-Bold.ttf"),
+                ("cascadiai", "Cascadia-Italic.ttf"),
+                ("cascadiabi", "Cascadia-BoldItalic.ttf"),
+            ]
+            for key, filename in font_map:
+                archive.add(pymupdf.Font(key).buffer, filename)
+            _FONT_ARCHIVE = archive
+    return _FONT_ARCHIVE
+
 
 @dataclass
 class LineInfo:
     bbox: pymupdf.Rect
+    origin_x: float
+    origin_y: float
     text: str
     rotate: int
     font_size: float
@@ -41,12 +87,15 @@ class LineInfo:
 class TextGroup:
     lines: list[LineInfo] = field(default_factory=list)
     bbox: pymupdf.Rect = field(default_factory=pymupdf.Rect)
+    origin_x: float = 0.0
+    origin_y: float = 0.0
+    line_height_ratio: float = 1.15
     rotate: int = 0
     font_size: float = 10.0
     color_hex: str = "#000000"
     is_bold: bool = False
     is_italic: bool = False
-    font_family: str = "sans-serif"
+    font_family: str = "DocSans"
     align: str = "left"
 
     @property
@@ -101,13 +150,15 @@ def _dir_to_rotate(direction: tuple[float, float] | list[float] | None) -> int:
     return 90 if dy < 0 else 270
 
 
+def _strip_subset_prefix(font_name: str) -> str:
+    return _SUBSET_PREFIX_RE.sub("", font_name or "").strip()
+
+
 def _classify_font_family(font_name: str) -> str:
-    lowered = (font_name or "").lower()
-    if any(tok in lowered for tok in ("courier", "consolas", "mono", "menlo", "dejavusansmono")):
-        return "monospace"
-    if any(tok in lowered for tok in ("times", "serif", "georgia", "cambria", "garamond", "palatino", "tiro")):
-        return "serif"
-    return "sans-serif"
+    cleaned = _strip_subset_prefix(font_name).lower()
+    if any(tok in cleaned for tok in ("courier", "consolas", "mono", "menlo", "cascadia", "fira code", "source code")):
+        return "'DocMono', 'DocSans', sans-serif"
+    return "'DocSans', sans-serif"
 
 
 def _analyze_line(raw_line: dict) -> LineInfo | None:
@@ -125,12 +176,15 @@ def _analyze_line(raw_line: dict) -> LineInfo | None:
     bold_chars = 0
     italic_chars = 0
     total_chars = 0
+    first_origin: tuple[float, float] | None = None
 
     for span in spans:
         stext = span.get("text", "")
         weight = len(stext.strip())
         if weight == 0:
             continue
+        if first_origin is None and span.get("origin"):
+            first_origin = (float(span["origin"][0]), float(span["origin"][1]))
         total_chars += weight
         fsize = round(float(span.get("size", 10.0)), 1)
         size_weights[fsize] = size_weights.get(fsize, 0) + weight
@@ -143,10 +197,10 @@ def _analyze_line(raw_line: dict) -> LineInfo | None:
         family_weights[ffam] = family_weights.get(ffam, 0) + weight
 
         flags = int(span.get("flags", 0))
-        lower_fname = fname.lower()
-        if (flags & 16) or "bold" in lower_fname or "black" in lower_fname or "semibold" in lower_fname:
+        lower_fname = _strip_subset_prefix(fname).lower()
+        if (flags & 16) or any(tok in lower_fname for tok in ("bold", "black", "semibold", "heavy", "demi", "hebo", "hebi", "tibo", "tibi")):
             bold_chars += weight
-        if (flags & 2) or "italic" in lower_fname or "oblique" in lower_fname:
+        if (flags & 2) or any(tok in lower_fname for tok in ("italic", "oblique", "slant", "heit", "hebi", "tiit", "tibi")):
             italic_chars += weight
 
     if total_chars == 0:
@@ -155,8 +209,12 @@ def _analyze_line(raw_line: dict) -> LineInfo | None:
     dom_size = max(size_weights.items(), key=lambda kv: kv[1])[0]
     dom_color = max(color_weights.items(), key=lambda kv: kv[1])[0]
     dom_family = max(family_weights.items(), key=lambda kv: kv[1])[0]
+    origin_x = first_origin[0] if first_origin else bbox.x0
+    origin_y = first_origin[1] if first_origin else (bbox.y1 - max(1.0, dom_size * 0.2))
     return LineInfo(
         bbox=bbox,
+        origin_x=origin_x,
+        origin_y=origin_y,
         text=text,
         rotate=_dir_to_rotate(raw_line.get("dir")),
         font_size=max(4.0, min(120.0, dom_size)),
@@ -203,30 +261,22 @@ def _should_split_lines(
 
     if prev.rotate == 0:
         line_h = max(prev.bbox.height, curr.bbox.height, prev.font_size)
-        # Same horizontal row -> separate cell / column if horizontally separated
         if abs(curr.bbox.y0 - prev.bbox.y0) <= line_h * 0.45 and (
             curr.bbox.x0 - prev.bbox.x1 > prev.font_size * 0.8 or curr.bbox.x1 < prev.bbox.x0
         ):
             return True
-        # Column jump upwards
         if curr.bbox.y0 < prev.bbox.y0 - line_h * 0.5:
             return True
-        # Paragraph / row gap
         v_gap = curr.bbox.y0 - prev.bbox.y1
         if v_gap > max(4.0, line_h * 0.55):
             return True
-        # Heading (short bold single line) followed by regular text
         if prev.is_bold and not curr.is_bold and len(prev.text.strip()) < 65:
             return True
-        # Significant horizontal indentation shift (beyond normal first-line paragraph indent)
         if abs(curr.bbox.x0 - prev.bbox.x0) > max(36.0, prev.font_size * 3.0) and curr.bbox.x0 > prev.bbox.x0:
             return True
-    else:
-        # Rotated text lines are usually isolated chart labels unless aligned closely
-        if abs(curr.bbox.x0 - prev.bbox.x0) > prev.font_size * 1.5 and abs(curr.bbox.y0 - prev.bbox.y0) > prev.font_size * 1.5:
-            return True
+    elif abs(curr.bbox.x0 - prev.bbox.x0) > prev.font_size * 1.5 and abs(curr.bbox.y0 - prev.bbox.y0) > prev.font_size * 1.5:
+        return True
 
-    # Image sits between the two lines
     union_gap = pymupdf.Rect(
         min(prev.bbox.x0, curr.bbox.x0),
         min(prev.bbox.y1, curr.bbox.y1),
@@ -262,6 +312,13 @@ def _finalize_group(lines: list[LineInfo], page_rect: pymupdf.Rect, container_re
         if ln.is_italic:
             italic_w += w
 
+    dom_size = max(size_w.items(), key=lambda kv: kv[1])[0]
+    if len(lines) >= 2 and lines[0].rotate == 0:
+        avg_dy = (lines[-1].origin_y - lines[0].origin_y) / max(1, len(lines) - 1)
+        lh_ratio = max(1.08, min(1.55, avg_dy / max(1.0, dom_size)))
+    else:
+        lh_ratio = 1.15
+
     align = "left"
     enclosing = None
     for box in container_rects:
@@ -275,7 +332,13 @@ def _finalize_group(lines: list[LineInfo], page_rect: pymupdf.Rect, container_re
     left_margin = abs(bbox.x0 - ref_box.x0)
     right_margin = abs(ref_box.x1 - bbox.x1)
     if len(lines) == 1:
-        if ref_box is enclosing and abs(left_margin - right_margin) <= max(10.0, ref_box.width * 0.08) or ref_box is page_rect and abs((bbox.x0 + bbox.x1) / 2 - page_rect.width / 2) <= 18.0 and left_margin > 60:
+        if (
+            ref_box is enclosing
+            and abs(left_margin - right_margin) <= max(10.0, ref_box.width * 0.08)
+            or ref_box is page_rect
+            and abs((bbox.x0 + bbox.x1) / 2 - page_rect.width / 2) <= 18.0
+            and left_margin > 60
+        ):
             align = "center"
         elif enclosing is not None and right_margin < left_margin * 0.4 and right_margin < 18.0:
             align = "right"
@@ -288,8 +351,11 @@ def _finalize_group(lines: list[LineInfo], page_rect: pymupdf.Rect, container_re
     return TextGroup(
         lines=lines,
         bbox=bbox,
+        origin_x=lines[0].origin_x,
+        origin_y=lines[0].origin_y,
+        line_height_ratio=lh_ratio,
         rotate=lines[0].rotate,
-        font_size=max(size_w.items(), key=lambda kv: kv[1])[0],
+        font_size=dom_size,
         color_hex=max(color_w.items(), key=lambda kv: kv[1])[0],
         is_bold=(bold_w / total_w) >= 0.5,
         is_italic=(italic_w / total_w) >= 0.5,
@@ -298,7 +364,9 @@ def _finalize_group(lines: list[LineInfo], page_rect: pymupdf.Rect, container_re
     )
 
 
-def _collect_page_geometry(page: pymupdf.Page) -> tuple[list[pymupdf.Rect], list[pymupdf.Rect], list[pymupdf.Rect]]:
+def _collect_page_geometry(
+    page: pymupdf.Page,
+) -> tuple[list[pymupdf.Rect], list[pymupdf.Rect], list[pymupdf.Rect], list[pymupdf.Rect], list[pymupdf.Rect]]:
     image_rects: list[pymupdf.Rect] = []
     for info in page.get_image_info(xrefs=True):
         r = pymupdf.Rect(info["bbox"])
@@ -307,19 +375,25 @@ def _collect_page_geometry(page: pymupdf.Page) -> tuple[list[pymupdf.Rect], list
 
     drawing_rects: list[pymupdf.Rect] = []
     container_rects: list[pymupdf.Rect] = []
+    v_dividers: list[pymupdf.Rect] = []
+    h_dividers: list[pymupdf.Rect] = []
     page_area = page.rect.get_area()
+
     for d in page.get_drawings():
         r = pymupdf.Rect(d["rect"])
         if r.is_empty:
             continue
-        area = r.get_area()
-        if area > page_area * 0.90:
+        if r.get_area() > page_area * 0.90:
             continue
         drawing_rects.append(r)
         if r.width >= 20 and r.height >= 12:
             container_rects.append(r)
+        if r.width <= 3.5 and r.height >= 12:
+            v_dividers.append(r)
+        if r.height <= 3.5 and r.width >= 15:
+            h_dividers.append(r)
 
-    return image_rects, drawing_rects, container_rects
+    return image_rects, drawing_rects, container_rects, v_dividers, h_dividers
 
 
 def _extract_text_groups(
@@ -358,11 +432,14 @@ def _compute_render_rect(
     page_rect: pymupdf.Rect,
     image_rects: list[pymupdf.Rect],
     container_rects: list[pymupdf.Rect],
+    v_dividers: list[pymupdf.Rect],
+    h_dividers: list[pymupdf.Rect],
+    effective_font_size: float | None = None,
 ) -> pymupdf.Rect:
     rect = pymupdf.Rect(group.bbox)
+    fsize = effective_font_size if effective_font_size is not None else group.font_size
     other_rects = [g.bbox for g in all_groups if g is not group]
 
-    # Confine expansion inside the smallest enclosing box/cell if one exists
     bound = pymupdf.Rect(page_rect.x0 + 6, page_rect.y0 + 6, page_rect.x1 - 6, page_rect.y1 - 6)
     for c in container_rects:
         if c.contains(group.bbox) and c.width < page_rect.width * 0.92:
@@ -371,54 +448,66 @@ def _compute_render_rect(
                 bound = inset
 
     if group.rotate in (90, 270):
-        pad_x = max(1.5, group.font_size * 0.18)
+        pad_x = max(1.5, fsize * 0.16)
         rect.x0 = max(bound.x0, rect.x0 - pad_x)
         rect.x1 = min(bound.x1, rect.x1 + pad_x)
         top_limit = bound.y0
         bot_limit = bound.y1
-        for obs in other_rects + image_rects:
+        for obs in other_rects + image_rects + h_dividers:
             if obs.x1 > rect.x0 and obs.x0 < rect.x1:
                 if obs.y1 <= group.bbox.y0:
                     top_limit = max(top_limit, obs.y1 + 2.0)
                 if obs.y0 >= group.bbox.y1:
                     bot_limit = min(bot_limit, obs.y0 - 2.0)
-        extra_v = max(12.0, group.bbox.height * 0.25)
+        extra_v = max(16.0, group.bbox.height * 0.35)
         rect.y0 = max(top_limit, rect.y0 - extra_v / 2)
         rect.y1 = min(bot_limit, rect.y1 + extra_v / 2)
         return rect
 
-    # Horizontal (0 or 180)
-    pad_y = max(1.5, group.font_size * 0.16)
-    rect.y0 = max(bound.y0, rect.y0 - pad_y)
-    rect.y1 = min(bound.y1, rect.y1 + pad_y)
+    # Align top of HTML box so the first line's baseline matches original origin_y cleanly
+    baseline_offset = (0.88 + (group.line_height_ratio - 1.0) * 0.53) * fsize
+    target_y0 = group.origin_y - baseline_offset
+    rect.y0 = max(bound.y0, min(rect.y0, target_y0))
+
+    # Compensate MuPDF Story's ~1pt internal horizontal inset so left edge stays flush
+    if group.align == "left":
+        rect.x0 = max(bound.x0, group.bbox.x0 - 1.0)
 
     if len(group.lines) == 1:
         right_limit = bound.x1
         left_limit = bound.x0
-        for obs in other_rects + image_rects:
+        for obs in other_rects + image_rects + v_dividers:
             if obs.y1 > group.bbox.y0 and obs.y0 < group.bbox.y1:
                 if obs.x0 >= group.bbox.x1 - 1.0:
                     right_limit = min(right_limit, obs.x0 - 3.0)
                 if obs.x1 <= group.bbox.x0 + 1.0:
                     left_limit = max(left_limit, obs.x1 + 3.0)
-        # Allow a tiny right-side expansion into safe whitespace to avoid unnecessary wrapping
-        max_grow = max(32.0, group.bbox.width * 0.45)
+
+        max_grow = max(36.0, group.bbox.width * 0.55)
         if group.align == "center":
             grow_each = max_grow * 0.5
             rect.x0 = max(left_limit, rect.x0 - grow_each)
             rect.x1 = min(right_limit, rect.x1 + grow_each)
         elif group.align == "right":
             rect.x0 = max(left_limit, rect.x0 - max_grow)
+            rect.x1 = min(right_limit, group.bbox.x1 + 1.0)
         else:
             rect.x1 = min(right_limit, rect.x1 + max_grow)
-    else:
-        # Multi-line paragraph: keep column width strict; allow gentle downward expansion into free gap
+
+        # Ensure enough vertical height for descenders + single-line wrap margin
         bot_limit = bound.y1
-        for obs in other_rects + image_rects:
+        for obs in other_rects + image_rects + h_dividers:
+            if obs.x1 > rect.x0 and obs.x0 < rect.x1 and obs.y0 >= group.bbox.y1 - 1.0:
+                bot_limit = min(bot_limit, obs.y0 - 2.0)
+        min_single_h = fsize * group.line_height_ratio * 1.15 + 3.0
+        rect.y1 = min(bot_limit, max(rect.y1 + 2.0, rect.y0 + min_single_h))
+    else:
+        bot_limit = bound.y1
+        for obs in other_rects + image_rects + h_dividers:
             if obs.x1 > group.bbox.x0 and obs.x0 < group.bbox.x1 and obs.y0 >= group.bbox.y1 - 1.0:
                 bot_limit = min(bot_limit, obs.y0 - 3.0)
         available_gap = max(0.0, bot_limit - rect.y1)
-        rect.y1 += min(available_gap * 0.7, max(8.0, group.font_size * 1.6))
+        rect.y1 = min(bot_limit, rect.y1 + min(available_gap * 0.75, max(8.0, fsize * 1.6)))
 
     return rect
 
@@ -434,18 +523,77 @@ def _render_html_box(
     font_family: str,
     align: str,
     rotate: int,
+    line_height_ratio: float = 1.15,
+    scale_low: float = 0.0,
 ) -> tuple[float, float]:
     weight = "bold" if is_bold else "normal"
     fstyle = "italic" if is_italic else "normal"
     escaped = html.escape(text).replace("\n", "<br/>")
     snippet = (
         f'<div style="font-family: {font_family}; font-size: {font_size:.2f}pt; '
-        f"line-height: 1.18; color: {color_hex}; font-weight: {weight}; "
+        f"line-height: {line_height_ratio:.2f}; color: {color_hex}; font-weight: {weight}; "
         f'font-style: {fstyle}; text-align: {align}; margin: 0; padding: 0;">'
         f"{escaped}</div>"
     )
-    spare, scale = page.insert_htmlbox(rect, snippet, scale_low=0, rotate=rotate, overlay=True)
+    spare, scale = page.insert_htmlbox(
+        rect,
+        snippet,
+        css=_UNIFIED_FONT_CSS,
+        archive=_get_font_archive(),
+        scale_low=scale_low,
+        rotate=rotate,
+        overlay=True,
+    )
     return float(spare), float(scale)
+
+
+def _harmonize_sibling_scales(
+    items: list[tuple[TextGroup, str, pymupdf.Rect, float]],
+) -> list[float]:
+    """Harmonize font scaling across sibling cells in the same row and matching roles on the page."""
+    scales = [item[3] for item in items]
+    n = len(items)
+    if n <= 1:
+        return scales
+
+    # Pass 1: Synchronize scales across elements sharing the same horizontal row (e.g., table row / 2 columns)
+    for i in range(n):
+        gi, _, _, _ = items[i]
+        if gi.rotate != 0:
+            continue
+        row_indices = [i]
+        for j in range(n):
+            if i == j:
+                continue
+            gj = items[j][0]
+            if (
+                gj.rotate == 0
+                and abs(gi.origin_y - gj.origin_y) <= max(4.0, gi.font_size * 0.45)
+                and abs(gi.font_size - gj.font_size) <= 1.2
+            ):
+                row_indices.append(j)
+        if len(row_indices) > 1:
+            row_min = min(scales[idx] for idx in row_indices)
+            for idx in row_indices:
+                scales[idx] = min(scales[idx], row_min)
+
+    # Pass 2: Harmonize matching typographic roles across the page when scales are close
+    role_groups: dict[tuple[float, bool, int], list[int]] = {}
+    for idx, (g, _, _, _) in enumerate(items):
+        key = (round(g.font_size, 1), g.is_bold, g.rotate)
+        role_groups.setdefault(key, []).append(idx)
+
+    for indices in role_groups.values():
+        if len(indices) < 2:
+            continue
+        role_max = max(scales[idx] for idx in indices)
+        near = [scales[idx] for idx in indices if scales[idx] >= role_max * 0.80]
+        if near:
+            target = min(near)
+            for idx in indices:
+                scales[idx] = min(scales[idx], target)
+
+    return scales
 
 
 def _sample_patch_colors(pil_img: Image.Image, box_px: tuple[int, int, int, int]) -> tuple[tuple[float, float, float], str]:
@@ -471,7 +619,6 @@ def _sample_patch_colors(pil_img: Image.Image, box_px: tuple[int, int, int, int]
     bg_g = int(statistics.median(p[1] for p in border_pixels))
     bg_b = int(statistics.median(p[2] for p in border_pixels))
 
-    # Find foreground pixel inside the box with maximum distance from background
     best_dist = -1
     fg_rgb = (0, 0, 0)
     step_x = max(1, (x1 - x0) // 16)
@@ -498,7 +645,6 @@ def _process_image_ocr(
     page: pymupdf.Page,
     native_rects: list[pymupdf.Rect],
     translator: TextTranslator,
-    source_code: str,
 ) -> tuple[int, int, list[float]]:
     """Run local OCR on embedded raster images/charts and overlay crisp Unicode translations."""
     infos = page.get_image_info(xrefs=True)
@@ -557,7 +703,6 @@ def _process_image_ocr(
                     img_rect.y0 + py1 * sy,
                 )
 
-                # Skip OCR box if native PDF text already covers this spot
                 if any((pdf_rect & nr).get_area() > 0.25 * pdf_rect.get_area() for nr in native_rects if nr.intersects(pdf_rect)):
                     continue
                 if any((pdf_rect & sb).get_area() > 0.35 * pdf_rect.get_area() for sb in seen_boxes if sb.intersects(pdf_rect)):
@@ -567,7 +712,6 @@ def _process_image_ocr(
                 total_ocr += 1
 
                 translated = translator.translate(text_clean)
-                # Detect rotated vertical label inside raster chart
                 is_vertical = pdf_rect.height > pdf_rect.width * 1.6 and len(text_clean) <= 40
                 rotate = 90 if is_vertical else 0
                 est_size = max(6.0, min(36.0, (pdf_rect.width if is_vertical else pdf_rect.height) * 0.72))
@@ -583,9 +727,9 @@ def _process_image_ocr(
 
                 render_rect = pymupdf.Rect(patch_rect)
                 if not is_vertical:
-                    render_rect.x1 = min(img_rect.x1 - 2.0, render_rect.x1 + max(12.0, render_rect.width * 0.25))
-                    render_rect.y0 = max(img_rect.y0, render_rect.y0 - 1.0)
-                    render_rect.y1 = min(img_rect.y1, render_rect.y1 + 1.5)
+                    render_rect.x1 = min(img_rect.x1 - 2.0, render_rect.x1 + max(16.0, render_rect.width * 0.35))
+                    render_rect.y0 = max(img_rect.y0, render_rect.y0 - 1.5)
+                    render_rect.y1 = min(img_rect.y1, render_rect.y1 + 2.0)
 
                 spare, scale = _render_html_box(
                     page=page,
@@ -595,7 +739,7 @@ def _process_image_ocr(
                     color_hex=fg_hex,
                     is_bold=False,
                     is_italic=False,
-                    font_family="sans-serif",
+                    font_family="'DocSans', sans-serif",
                     align="left",
                     rotate=rotate,
                 )
@@ -608,7 +752,7 @@ def _process_image_ocr(
 
 def _detect_document_language(document: pymupdf.Document, fallback: str = "en") -> str:
     samples: list[str] = []
-    for i in range(min(3, len(document))):
+    for i in range(min(5, len(document))):
         txt = document[i].get_text("text").strip()
         if txt:
             samples.append(txt[:1500])
@@ -624,7 +768,7 @@ def translate_pdf_document(
     translator_factory: Callable[[str, str], TextTranslator] | None = None,
     progress_callback: Callable[[int, TranslationMetrics], None] | None = None,
 ) -> TranslationMetrics:
-    """Translate a PDF while preserving layout, images, charts, tables, colors, and fonts."""
+    """Translate a PDF while preserving layout, unified typography, baselines, charts, and images."""
     from .translator import (
         CachedTranslator,
         get_local_translation,
@@ -655,7 +799,7 @@ def translate_pdf_document(
         kept_media_assets = 0
 
         for page_index, page in enumerate(document):
-            image_rects, drawing_rects, container_rects = _collect_page_geometry(page)
+            image_rects, drawing_rects, container_rects, v_dividers, h_dividers = _collect_page_geometry(page)
             orig_page_assets = len(image_rects) + len(drawing_rects)
             orig_media_assets += orig_page_assets
 
@@ -670,36 +814,73 @@ def translate_pdf_document(
 
             metrics.total_blocks += len(translatable_groups)
 
+            # Pass 1: Pre-measure fit scales on an offscreen scratch page to harmonize sibling sizes
+            measured: list[tuple[TextGroup, str, pymupdf.Rect, float]] = []
+            if translatable_groups:
+                with pymupdf.open() as scratch_doc:
+                    scratch_page = scratch_doc.new_page(width=page.rect.width, height=page.rect.height)
+                    for group, translated in translatable_groups:
+                        r_rect = _compute_render_rect(
+                            group, groups, page.rect, image_rects, container_rects, v_dividers, h_dividers
+                        )
+                        _, est_scale = _render_html_box(
+                            page=scratch_page,
+                            rect=r_rect,
+                            text=translated,
+                            font_size=group.font_size,
+                            color_hex=group.color_hex,
+                            is_bold=group.is_bold,
+                            is_italic=group.is_italic,
+                            font_family=group.font_family,
+                            align=group.align,
+                            rotate=group.rotate,
+                            line_height_ratio=group.line_height_ratio,
+                        )
+                        measured.append((group, translated, r_rect, est_scale))
+
+            harmonized_scales = _harmonize_sibling_scales(measured)
+
             # Transparent per-line redaction preserves underlying images, vector charts, and backgrounds
             for group, _ in translatable_groups:
                 for line_rect in group.line_rects:
                     page.add_redact_annot(line_rect, fill=None, cross_out=False)
 
             page_translated_any = False
-            if translatable_groups:
+            if measured:
                 page.apply_redactions(images=0, graphics=0, text=0)
-                for group, translated in translatable_groups:
-                    render_rect = _compute_render_rect(group, groups, page.rect, image_rects, container_rects)
-                    spare, scale = _render_html_box(
+                for (group, translated, _, _), h_scale in zip(measured, harmonized_scales, strict=True):
+                    eff_size = max(4.0, group.font_size * min(1.0, h_scale))
+                    render_rect = _compute_render_rect(
+                        group,
+                        groups,
+                        page.rect,
+                        image_rects,
+                        container_rects,
+                        v_dividers,
+                        h_dividers,
+                        effective_font_size=eff_size,
+                    )
+                    spare, final_scale = _render_html_box(
                         page=page,
                         rect=render_rect,
                         text=translated,
-                        font_size=group.font_size,
+                        font_size=eff_size,
                         color_hex=group.color_hex,
                         is_bold=group.is_bold,
                         is_italic=group.is_italic,
                         font_family=group.font_family,
                         align=group.align,
                         rotate=group.rotate,
+                        line_height_ratio=group.line_height_ratio,
                     )
-                    fit_scales.append(scale)
+                    combined_scale = min(1.0, h_scale * final_scale)
+                    fit_scales.append(combined_scale)
                     if spare >= -0.5:
                         metrics.translated_blocks += 1
                         page_translated_any = True
                     else:
                         metrics.missing_blocks += 1
 
-            # Optional local OCR for text embedded inside raster chart/diagram images or scanned pages
             if ocr_images and image_rects:
                 native_rects = [g.bbox for g in groups]
                 try:
@@ -708,7 +889,6 @@ def translate_pdf_document(
                         page=page,
                         native_rects=native_rects,
                         translator=translator,
-                        source_code=resolved_source,
                     )
                     metrics.total_blocks += ocr_total
                     metrics.translated_blocks += ocr_ok
@@ -723,10 +903,13 @@ def translate_pdf_document(
             if page_translated_any:
                 metrics.translated_pages += 1
 
-            # Verify post-redaction images and vector drawings remained intact
             after_imgs = len(page.get_image_info(xrefs=True))
             after_draws = len(
-                [d for d in page.get_drawings() if not pymupdf.Rect(d["rect"]).is_empty and pymupdf.Rect(d["rect"]).get_area() <= page.rect.get_area() * 0.90]
+                [
+                    d
+                    for d in page.get_drawings()
+                    if not pymupdf.Rect(d["rect"]).is_empty and pymupdf.Rect(d["rect"]).get_area() <= page.rect.get_area() * 0.90
+                ]
             )
             kept_media_assets += min(orig_page_assets, after_imgs + after_draws)
 
@@ -736,7 +919,6 @@ def translate_pdf_document(
 
         metrics.coverage = round((metrics.translated_blocks / metrics.total_blocks * 100.0) if metrics.total_blocks else 100.0, 2)
 
-        # Compute objective layout preservation score (0-100)
         asset_ratio = (kept_media_assets / orig_media_assets) if orig_media_assets else 1.0
         fit_ratio = (sum(min(1.0, max(0.0, s)) for s in fit_scales) / len(fit_scales)) if fit_scales else 1.0
         coverage_ratio = (metrics.translated_blocks / metrics.total_blocks) if metrics.total_blocks else 1.0
@@ -749,6 +931,7 @@ def translate_pdf_document(
             )
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        document.subset_fonts()
         document.save(str(out_path), garbage=3, deflate=True)
 
     return metrics

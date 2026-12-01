@@ -11,6 +11,7 @@ dependencies = [
     "uvicorn[standard]>=0.30,<1",
     "python-multipart>=0.0.9",
     "pymupdf>=1.24,<2",
+    "pymupdf-fonts>=1.0,<2",
     "celery[redis]>=5.4,<6",
     "sqlalchemy>=2.0,<3",
     "psycopg[binary]>=3.2,<4",

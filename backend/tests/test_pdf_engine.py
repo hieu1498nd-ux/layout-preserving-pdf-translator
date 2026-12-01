@@ -172,3 +172,19 @@ def test_complex_pdf_preserves_layout_charts_tables_and_vietnamese(tmp_path: Pat
         ]
         assert rotated_lines
         assert rotated_lines[0]["dir"][1] < -0.9
+
+        # Verify unified Noto Sans font embedding (no Nimbus/Charis/NotoSerif mismatch)
+        font_names = {f[3] for f in out_doc[0].get_fonts()}
+        assert any("NotoSans" in name or "Noto Sans" in name for name in font_names), font_names
+        assert not any("Nimbus" in name for name in font_names), font_names
+
+        # Verify left & right column headings share synchronized baseline and font size
+        p1_lines = [
+            ln
+            for blk in out_doc[0].get_text("dict")["blocks"]
+            for ln in blk.get("lines", [])
+        ]
+        left_h = next(ln for ln in p1_lines if "Tóm tắt" in "".join(s["text"] for s in ln["spans"]))
+        right_h = next(ln for ln in p1_lines if "Hiệu quả" in "".join(s["text"] for s in ln["spans"]))
+        assert abs(left_h["spans"][0]["origin"][1] - right_h["spans"][0]["origin"][1]) <= 1.0
+        assert abs(left_h["spans"][0]["size"] - right_h["spans"][0]["size"]) <= 0.5
